@@ -422,24 +422,56 @@ function sendToQueueChannel(queue, content) {
 // Lặp: tắt -> lặp 1 bài -> lặp cả hàng đợi -> tắt
 const LOOP_NEXT = { off: 'track', track: 'queue', queue: 'off' };
 
+// Biểu tượng nút: tên emoji riêng của bot (Developer Portal -> Emojis) -> emoji dự phòng.
+// Chưa tải ảnh nào lên thì nút vẫn dùng emoji thường.
+const BUTTON_EMOJIS = {
+  migu_pause: '⏸️',
+  migu_play: '▶️',
+  migu_skip: '⏭️',
+  migu_loop: '🔁',
+  migu_loop1: '🔂',
+  migu_queue: '📃',
+  migu_stop: '⏹️',
+};
+// tên -> emoji riêng của bot, nạp lúc khởi động
+const appEmojis = new Map();
+
+async function loadAppEmojis() {
+  try {
+    const emojis = await client.application.emojis.fetch();
+    appEmojis.clear();
+    for (const emoji of emojis.values()) {
+      if (emoji.name in BUTTON_EMOJIS) appEmojis.set(emoji.name, emoji);
+    }
+    console.log(`Emoji nút: dùng ${appEmojis.size}/${Object.keys(BUTTON_EMOJIS).length} ảnh riêng.`);
+  } catch (err) {
+    console.warn('Không tải được emoji riêng của bot, dùng emoji thường:', err?.message || err);
+  }
+}
+
+function buttonEmoji(name) {
+  const emoji = appEmojis.get(name);
+  return emoji ? { id: emoji.id, name: emoji.name, animated: emoji.animated } : BUTTON_EMOJIS[name];
+}
+
 // Hàng nút dưới tin "Migu đang hát". disabled = bài đã qua, khoá hết nút.
 function buildNowPlayingRow(queue, disabled = false) {
-  const button = (id, emoji, style = ButtonStyle.Secondary) => new ButtonBuilder()
+  const button = (id, emojiName, style = ButtonStyle.Secondary) => new ButtonBuilder()
     .setCustomId(`np_${id}`)
-    .setEmoji(emoji)
+    .setEmoji(buttonEmoji(emojiName))
     .setStyle(style)
     .setDisabled(disabled);
 
   return new ActionRowBuilder().addComponents(
-    button('pause', queue.player.paused ? '▶️' : '⏸️'),
-    button('skip', '⏭️'),
+    button('pause', queue.player.paused ? 'migu_play' : 'migu_pause'),
+    button('skip', 'migu_skip'),
     button(
       'loop',
-      queue.loop === 'track' ? '🔂' : '🔁',
+      queue.loop === 'track' ? 'migu_loop1' : 'migu_loop',
       queue.loop === 'off' ? ButtonStyle.Secondary : ButtonStyle.Success,
     ),
-    button('queue', '📃'),
-    button('stop', '⏹️', ButtonStyle.Danger),
+    button('queue', 'migu_queue'),
+    button('stop', 'migu_stop', ButtonStyle.Danger),
   );
 }
 
@@ -616,6 +648,7 @@ client.on('voiceStateUpdate', (oldState, newState) => {
 // use the non-deprecated clientReady event in newer discord.js
 client.once('clientReady', () => {
   console.log(`Đã đăng nhập với tên ${client.user.tag}`);
+  void loadAppEmojis();
 });
 
 const QUEUE_PAGE_SIZE = 10;
