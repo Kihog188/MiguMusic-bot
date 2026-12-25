@@ -229,6 +229,8 @@ async function resolveSpotify(url) {
     url: trackUrl,
     query: `${artists} ${name} audio`.trim(),
     length,
+    // Độ dài trên Spotify, để chọn bản YouTube khớp (length sẽ bị thay bằng độ dài bản thật khi phát)
+    spotifyLength: length,
   });
 
   if (type.toLowerCase() === 'track') {
@@ -279,12 +281,48 @@ function dropFile(song) {
   song.file = null;
 }
 
-// Thứ yt-dlp tải được cho bài này: link YouTube, hoặc từ khoá tìm trên YouTube (bài Spotify).
+// Thứ yt-dlp tải được cho bài này: link YouTube, hoặc với bài Spotify là bản YouTube đã chọn
+// (matchUrl), chưa chọn được thì từ khoá tìm trên YouTube.
 // null = bài từ nguồn khác (SoundCloud...), chỉ Lavalink phát được.
 function ytdlpTarget(song) {
   if (isYoutubeUrl(song.url)) return song.url;
+  if (song.matchUrl) return song.matchUrl;
   if (song.query) return `ytsearch1:${song.query}`;
   return null;
+}
+
+// Bài Spotify: trong vài kết quả YouTube đầu, chọn bản dài gần bản Spotify nhất.
+// Kết quả đầu thường là MV, mà MV Việt hay có đoạn phim dẫn dài -> lệch cả vài phút.
+const SPOTIFY_MATCH_CANDIDATES = 5;
+const SPOTIFY_MATCH_TOLERANCE_MS = 15_000;
+
+function pickClosestToSpotify(items, getLengthMs, spotifyLength) {
+  if (!items.length) return null;
+  if (!spotifyLength) return items[0];
+  let best = null;
+  let bestDiff = Infinity;
+  for (const item of items.slice(0, SPOTIFY_MATCH_CANDIDATES)) {
+    const diff = Math.abs((getLengthMs(item) || 0) - spotifyLength);
+    if (diff < bestDiff) {
+      best = item;
+      bestDiff = diff;
+    }
+  }
+  // Không bản nào khớp độ dài -> giữ kết quả đầu như cũ
+  return bestDiff <= SPOTIFY_MATCH_TOLERANCE_MS ? best : items[0];
+}
+
+// Tìm bằng yt-search (không qua yt-dlp nên không tốn lượt dùng cookies), lưu bản đã chọn vào
+// song.matchUrl để lặp bài / thử lại không phải tìm lại. Lỗi thì để yt-dlp tự tìm như cũ.
+async function findSpotifyMatch(song) {
+  if (song.matchUrl || !song.query || isYoutubeUrl(song.url)) return;
+  try {
+    const { videos } = await ytSearch(song.query);
+    const best = pickClosestToSpotify(videos || [], (v) => v.seconds * 1000, song.spotifyLength);
+    if (best) song.matchUrl = best.url;
+  } catch (err) {
+    console.warn(`Không tìm được bản YouTube khớp cho "${song.title}":`, err?.message || err);
+  }
 }
 
 // yt-dlp (có cookies) tự tải audio YouTube về ổ đĩa, rồi Lavalink phát file đó.
@@ -293,6 +331,7 @@ function ytdlpTarget(song) {
 async function encodeViaYtdlp(node, song) {
   // Lặp 1 bài thì file của lần trước vẫn còn -> phát lại luôn, khỏi tải lại
   if (!song.file || !fs.existsSync(song.file)) {
+    await findSpotifyMatch(song);
     const out = await ytdlp(ytdlpTarget(song), {
       ...YTDLP_BASE,
       // YouTube đôi khi chỉ trả mỗi format 18 (mp4 có hình, SABR) -> lấy luôn bản đó thay vì báo lỗi
@@ -330,7 +369,9 @@ async function encodeSong(node, song) {
 
   // Bài Spotify: để Lavalink tìm bản tương ứng trên YouTube, không được thì nhờ yt-dlp
   const res = await node.rest.resolve(`ytsearch:${song.query}`);
-  if (res?.loadType === LoadType.SEARCH && res.data.length) return res.data[0];
+  if (res?.loadType === LoadType.SEARCH && res.data.length) {
+    return pickClosestToSpotify(res.data, (t) => t.info.length, song.spotifyLength);
+  }
   return encodeViaYtdlp(node, song);
 }
 
@@ -520,6 +561,7 @@ function createQueue(guildId, player, textChannelId) {
     playing: false,
     filter: 'off',
     loop: 'off',
+    volume: 100,
     npMessage: null,
   };
   queues.set(guildId, queue);
@@ -993,6 +1035,24 @@ async function handleInteraction(interaction) {
 
     const label = choice === 'off' ? 'giọng gốc' : choice;
     return interaction.reply(`🎛️ Migu đổi giọng: **${label}** ♪`);
+  }
+
+  if (commandName === 'volume') {
+    const queue = getQueue(guild.id);
+    if (!queue) {
+      return interaction.reply({ content: '🎶 Migu đang không ở trong kênh thoại~', flags: MessageFlags.Ephemeral });
+    }
+    const level = interaction.options.getInteger('muc');
+    if (level === null) {
+      return interaction.reply({ content: `🔊 Âm lượng hiện tại: **${queue.volume}%**`, flags: MessageFlags.Ephemeral });
+    }
+
+    // Âm lượng gắn với player nên giữ nguyên cho các bài sau, tới khi Migu rời kênh
+    await queue.player.setGlobalVolume(level);
+    const icon = level > queue.volume ? '🔊' : level < queue.volume ? '🔉' : '🔈';
+    queue.volume = level;
+    const warn = level > 150 ? ' (to quá có thể bị rè đó nha)' : '';
+    return interaction.reply(`${icon} Migu chỉnh âm lượng: **${level}%** ♪${warn}`);
   }
 
   if (commandName === 'playnext') {

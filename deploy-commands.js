@@ -63,6 +63,15 @@ const commands = [
         )),
 
   new SlashCommandBuilder()
+    .setName('volume')
+    .setDescription('Chỉnh âm lượng (mặc định 100) — bỏ trống để xem mức hiện tại')
+    .addIntegerOption(option =>
+      option.setName('muc')
+        .setDescription('Mức âm lượng từ 1 đến 200 (trên 150 có thể bị rè)')
+        .setMinValue(1)
+        .setMaxValue(200)),
+
+  new SlashCommandBuilder()
     .setName('leave')
     .setDescription('Cho bot rời khỏi kênh thoại'),
 ].map(command => command.toJSON());
